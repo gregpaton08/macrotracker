@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		940AE6632F27F0C9006A01D1 /* MacroViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE6622F27F0C9006A01D1 /* MacroViewModel.swift */; };
+		940AE7012FF4A10100A10001 /* AppLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE7002FF4A10100A10001 /* AppLog.swift */; };
+		940AE7032FF4A10200A10002 /* AppLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE7022FF4A10200A10002 /* AppLogView.swift */; };
 		940AE6692F27F128006A01D1 /* Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE6682F27F128006A01D1 /* Persistence.swift */; };
 		9434890B2F56219700183007 /* DescribeMealView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9434890A2F56219700183007 /* DescribeMealView.swift */; };
 		9444E0402F299F98007F24A8 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 9444E03F2F299F98007F24A8 /* Logging */; };
@@ -75,6 +77,8 @@
 		9444E0452F2C51C5007F24A8 /* MealDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealDetailView.swift; sourceTree = "<group>"; };
 		9444E0472F2D9157007F24A8 /* AddMealView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddMealView.swift; sourceTree = "<group>"; };
 		9444E04B2F2D94D9007F24A8 /* MealCacheManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealCacheManager.swift; sourceTree = "<group>"; };
+		940AE7002FF4A10100A10001 /* AppLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLog.swift; sourceTree = "<group>"; };
+		940AE7022FF4A10200A10002 /* AppLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLogView.swift; sourceTree = "<group>"; };
 		9444E04D2F2D94FB007F24A8 /* SavedMealsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealsView.swift; sourceTree = "<group>"; };
 		9444E04F2F2D9523007F24A8 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		9444E0512F2D9A77007F24A8 /* EditCachedMealView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditCachedMealView.swift; sourceTree = "<group>"; };
@@ -190,6 +194,7 @@
 			isa = PBXGroup;
 			children = (
 				946AADEA2F35806700E4F2E4 /* API */,
+				940AE7002FF4A10100A10001 /* AppLog.swift */,
 				946AADD62F31858700E4F2E4 /* HealthManager.swift */,
 				9444E04B2F2D94D9007F24A8 /* MealCacheManager.swift */,
 				946AADF42F3935AD00E4F2E4 /* DataTransferManager.swift */,
@@ -231,6 +236,7 @@
 		946AADE42F33FA9200E4F2E4 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				940AE7022FF4A10200A10002 /* AppLogView.swift */,
 				9444E04D2F2D94FB007F24A8 /* SavedMealsView.swift */,
 				9444E0512F2D9A77007F24A8 /* EditCachedMealView.swift */,
 				9444E04F2F2D9523007F24A8 /* SettingsView.swift */,
@@ -482,6 +488,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				940AE7012FF4A10100A10001 /* AppLog.swift in Sources */,
+				940AE7032FF4A10200A10002 /* AppLogView.swift in Sources */,
 				94CF1DD42F46A4BB00780134 /* BarcodeScannerView.swift in Sources */,
 				94CF1DD62F46A4D700780134 /* OpenFoodFactsClient.swift in Sources */,
 				946AAE002F3988C800E4F2E4 /* Theme.swift in Sources */,

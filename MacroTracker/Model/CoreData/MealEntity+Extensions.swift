@@ -31,8 +31,31 @@ extension MealEntity {
     }
 
     /// Allowed portion unit strings displayed in pickers throughout the app.
-    static let validUnits = ["", "g", "ml", "oz", "fl oz", "cups", "tbsp", "tsp", "piece", "slice"]
+    static let validUnits = ["", "g", "ml", "oz", "fl oz", "cups", "tbsp", "tsp", "piece", "slice", "serving"]
 
+    /// Maps common unit spellings from AI responses and barcode data
+    /// (e.g. "grams", "G", "servings") onto a `validUnits` entry.
+    /// Returns `nil` when the unit can't be matched.
+    static func normalizeUnit(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty else { return nil }
+        if validUnits.contains(cleaned) { return cleaned }
+
+        switch cleaned {
+        case "gram", "grams": return "g"
+        case "milliliter", "milliliters", "millilitre", "millilitres": return "ml"
+        case "ounce", "ounces": return "oz"
+        case "fluid ounce", "fluid ounces", "floz": return "fl oz"
+        case "cup": return "cups"
+        case "tablespoon", "tablespoons": return "tbsp"
+        case "teaspoon", "teaspoons": return "tsp"
+        case "pieces": return "piece"
+        case "slices": return "slice"
+        case "servings", "portion", "portions": return "serving"
+        default: return nil
+        }
+    }
 }
 
 // MARK: - CachedMealEntity

@@ -24,11 +24,10 @@ struct SettingsView: View {
 
     private let geminiModels: [(id: String, name: String)] = [
         ("gemini-3-flash-preview", "Gemini 3 Flash Preview"),
-        ("gemini-2.5-pro-preview", "Gemini 2.5 Pro"),
+        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        ("gemini-2.5-flash", "Gemini 2.5 Flash"),
         ("gemini-2.0-flash", "Gemini 2.0 Flash"),
-        ("gemini-2.0-flash-lite", "Gemini 2.0 Flash Lite"),
-        ("gemini-1.5-pro", "Gemini 1.5 Pro"),
-        ("gemini-1.5-flash", "Gemini 1.5 Flash")
+        ("gemini-2.0-flash-lite", "Gemini 2.0 Flash Lite")
     ]
 
     // These are now only used for fallback/initial migration
@@ -96,11 +95,10 @@ struct SettingsView: View {
     @State private var showFileImporter = false
     @State private var importAlertMessage = ""
     @State private var showImportAlert = false
-
-    /// Generates a temporary JSON export file URL on demand for the ShareLink.
-    var exportURL: URL? {
-        DataTransferManager.shared.generateJSON()
-    }
+    /// Set when the user taps Export; presents the share sheet.
+    /// Generated on demand so the (potentially large) export isn't rebuilt on every view render.
+    @State private var exportedFile: ExportFile?
+    @State private var showExportError = false
 
     private func loadGoals() {
         if let currentGoal = DailyGoalEntity.goal(for: Date(), context: viewContext) {
@@ -346,19 +344,35 @@ struct SettingsView: View {
             // MARK: - Import / Export
             Section(header: Text("Backup & Restore")) {
                 // Export
-                if let url = exportURL {
-                    ShareLink(
-                        item: url,
-                        preview: SharePreview(
-                            "MacroTracker Data", image: Image(systemName: "chart.pie.fill"))
-                    ) {
-                        Label("Export Data to JSON", systemImage: "square.and.arrow.up")
+                Button(action: {
+                    if let url = DataTransferManager.shared.generateJSON() {
+                        exportedFile = ExportFile(url: url)
+                    } else {
+                        showExportError = true
                     }
+                }) {
+                    Label("Export Data to JSON", systemImage: "square.and.arrow.up")
                 }
 
                 // Import
                 Button(action: { showFileImporter = true }) {
                     Label("Import Data from JSON", systemImage: "square.and.arrow.down")
+                }
+            }
+
+            // MARK: - Advanced
+            Section(
+                header: Text("Advanced"),
+                footer: Text("The error log records AI analysis and network failures for troubleshooting.")
+            ) {
+                NavigationLink(destination: AppLogView()) {
+                    Label("Error Log", systemImage: "exclamationmark.bubble")
+                }
+                HStack {
+                    Text("Version")
+                    Spacer()
+                    Text(appVersionString)
+                        .foregroundColor(.secondary)
                 }
             }
         }
@@ -409,5 +423,38 @@ struct SettingsView: View {
         } message: {
             Text(importAlertMessage)
         }
+        .alert("Export Failed", isPresented: $showExportError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Could not generate the backup file. Please try again.")
+        }
+        .sheet(item: $exportedFile) { file in
+            ShareSheet(items: [file.url])
+        }
     }
+
+    private var appVersionString: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+}
+
+// MARK: - Share Sheet Helpers
+
+private struct ExportFile: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+/// UIKit share sheet wrapper, used so the export file can be generated
+/// lazily on tap instead of eagerly for a ShareLink.
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

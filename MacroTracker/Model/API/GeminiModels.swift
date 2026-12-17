@@ -37,17 +37,34 @@ struct GeminiRequest: Codable {
 // MARK: - Response
 
 /// Thin wrapper around the Gemini API response.
+/// Fields are optional because Gemini omits them for safety blocks,
+/// non-text parts, and truncated responses.
 struct GeminiResponse: Codable {
-    struct Candidate: Codable { var content: Content }
-    struct Content: Codable { var parts: [Part] }
-    struct Part: Codable { var text: String }
+    struct Candidate: Codable {
+        var content: Content?
+        var finishReason: String?
+    }
+    struct Content: Codable { var parts: [Part]? }
+    struct Part: Codable { var text: String? }
+    struct PromptFeedback: Codable { var blockReason: String? }
 
     let candidates: [Candidate]?
+    let promptFeedback: PromptFeedback?
+
+    /// The first text payload found in the first candidate, if any.
+    var firstText: String? {
+        candidates?.first?.content?.parts?.compactMap(\.text).first
+    }
 }
 
 // MARK: - Direct AI Analysis Result
 
 /// One-shot macro analysis returned by `GeminiClient.analyzeFood`.
+///
+/// Decoding is deliberately tolerant: Gemini sometimes returns numbers as
+/// strings (or vice versa), omits `items`, or returns `null` for fields the
+/// prompt marks optional. A strict decode of any of those used to fail the
+/// whole analysis, which was the main cause of "AI fill" errors.
 struct AIAnalysisResult: Codable {
     let summary: String
     let total_calories: Double
@@ -66,6 +83,50 @@ struct AIAnalysisResult: Codable {
     struct FoodItem: Codable {
         let name: String
         let estimated_calories: Double
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = (try? container.decode(String.self, forKey: .name)) ?? "Item"
+            estimated_calories = container.flexibleDouble(forKey: .estimated_calories) ?? 0
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        summary = (try? container.decode(String.self, forKey: .summary)) ?? "Meal"
+        total_protein = container.flexibleDouble(forKey: .total_protein) ?? 0
+        total_carbs = container.flexibleDouble(forKey: .total_carbs) ?? 0
+        total_fat = container.flexibleDouble(forKey: .total_fat) ?? 0
+        total_calories = container.flexibleDouble(forKey: .total_calories)
+            ?? caloriesFromMacros(fat: total_fat, carbohydrates: total_carbs, protein: total_protein)
+        portion_size = container.flexibleNumericString(forKey: .portion_size)
+        portion_unit = MealEntity.normalizeUnit(try? container.decode(String.self, forKey: .portion_unit))
+        items = (try? container.decode([FoodItem].self, forKey: .items)) ?? []
+    }
+}
+
+// MARK: - Flexible Decoding Helpers
+
+extension KeyedDecodingContainer {
+    /// Decodes a value that may arrive as a JSON number or a numeric string.
+    func flexibleDouble(forKey key: Key) -> Double? {
+        if let d = try? decode(Double.self, forKey: key) { return d }
+        if let s = try? decode(String.self, forKey: key) { return Double(s) }
+        return nil
+    }
+
+    /// Decodes a value that may arrive as a string or a JSON number, returning a numeric string.
+    func flexibleNumericString(forKey key: Key) -> String? {
+        if let s = try? decode(String.self, forKey: key) {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let d = try? decode(Double.self, forKey: key) {
+            return d.truncatingRemainder(dividingBy: 1) == 0
+                ? String(Int(d))
+                : String(format: "%.1f", d)
+        }
+        return nil
     }
 }
 

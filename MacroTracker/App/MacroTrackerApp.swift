@@ -9,6 +9,7 @@
 //  Displays an error screen if the persistent store fails to load.
 //
 
+import CoreData
 import SwiftUI
 
 @main
@@ -39,6 +40,32 @@ struct MacroTrackerApp: App {
                 ContentView()
                     .environment(
                         \.managedObjectContext, persistenceController.container.viewContext)
+                    .task { purgeOrphanedChatHistories() }
+            }
+        }
+    }
+
+    /// Removes persisted AI chat histories whose meal no longer exists.
+    /// (Earlier builds keyed Add Meal chats by a per-session UUID, orphaning
+    /// one UserDefaults entry per session.)
+    private func purgeOrphanedChatHistories() {
+        let context = persistenceController.container.newBackgroundContext()
+        context.perform {
+            let request = NSFetchRequest<NSDictionary>(entityName: "MealEntity")
+            request.resultType = .dictionaryResultType
+            request.propertiesToFetch = ["id"]
+            let results = (try? context.fetch(request)) ?? []
+            let validIDs = Set(results.compactMap { ($0["id"] as? UUID)?.uuidString })
+
+            DispatchQueue.main.async {
+                let defaults = UserDefaults.standard
+                let prefix = "ai_chat_history_"
+                for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+                    let contextID = String(key.dropFirst(prefix.count))
+                    if contextID != "new_meal" && !validIDs.contains(contextID) {
+                        defaults.removeObject(forKey: key)
+                    }
+                }
             }
         }
     }

@@ -47,7 +47,9 @@ struct AddMealView: View {
     @State private var showImageSourcePicker = false
     @State private var showScanner = false
     @State private var showDescribeSheet = false
-    @State private var sessionID = UUID().uuidString
+    /// Fixed chat-history context for the Add Meal flow. A per-session UUID here
+    /// would orphan a new UserDefaults entry every time the sheet opens.
+    private let sessionID = "new_meal"
 
     private enum ScanMode { case label, recipe }
     @State private var scanMode: ScanMode = .label
@@ -120,8 +122,10 @@ struct AddMealView: View {
                             .focused($focusedField, equals: .description)
                             .submitLabel(.next)
                             .onChange(of: description) { _, newValue in
+                                // Stop portion-based scaling once the description no longer
+                                // matches the selected template.
                                 if let active = activeCachedMeal, active.name != newValue {
-                                    // activeCachedMeal = nil
+                                    activeCachedMeal = nil
                                 }
                             }
 
@@ -332,6 +336,7 @@ struct AddMealView: View {
                                 portion: portion, unit: unit
                             )
                         }
+                        DescribeMealView.clearHistory(for: sessionID)
                         presentationMode.wrappedValue.dismiss()
                     },
                     onAutoAccept: { text in
@@ -341,6 +346,7 @@ struct AddMealView: View {
                             unit: selectedUnit,
                             date: targetDate
                         )
+                        DescribeMealView.clearHistory(for: sessionID)
                         presentationMode.wrappedValue.dismiss()
                     }
                 )
@@ -530,7 +536,8 @@ struct AddMealView: View {
                     // Update UI on Main Actor
                     await MainActor.run {
                         self.description = product.name
-                        self.selectedUnit = product.squ
+                        // Open Food Facts units are free-form; only apply ones the picker knows.
+                        self.selectedUnit = MealEntity.normalizeUnit(product.squ) ?? "g"
                         self.portionSize = "\(product.sq)"
 
                         self.fat = String(format: "%.1f", product.f)
@@ -544,17 +551,17 @@ struct AddMealView: View {
                         viewModel.isLoading = false
                     }
                 } else {
-                    logger.info("No product returned for barcode: \(code)")
+                    AppLog.shared.warning("Barcode", "No product found for barcode \(code)")
                     await MainActor.run {
-                        viewModel.errorMessage = "Product not found."
+                        viewModel.errorMessage = "Product not found for this barcode."
                         viewModel.showError = true
                         viewModel.isLoading = false
                     }
                 }
             } catch {
-                logger.error("Barcode lookup failed for \(code): \(error)")
+                AppLog.shared.error("Barcode", "Lookup failed for \(code): \(error.localizedDescription)")
                 await MainActor.run {
-                    viewModel.errorMessage = "Product not found."
+                    viewModel.errorMessage = "Barcode lookup failed. \(error.localizedDescription)"
                     viewModel.showError = true
                     viewModel.isLoading = false
                 }
@@ -570,14 +577,21 @@ struct AddMealView: View {
         let c = max(0, Double(carbs) ?? 0)
         let amount = max(0, Double(portionSize) ?? 0)
 
-        // Optimistic UI: If macros are 0 and AI is configured, do a background fetch!
-        if p == 0 && f == 0 && c == 0 && apiKeyConfigured {
+        // Optimistic UI: if the macro fields were left blank and AI is configured,
+        // save immediately and fetch macros in the background.
+        // An explicit "0" (e.g. water, black coffee) is respected and saved as-is.
+        let macrosLeftBlank =
+            protein.trimmingCharacters(in: .whitespaces).isEmpty
+            && fat.trimmingCharacters(in: .whitespaces).isEmpty
+            && carbs.trimmingCharacters(in: .whitespaces).isEmpty
+        if macrosLeftBlank && apiKeyConfigured {
             viewModel.saveAndAnalyzeInBackground(
                 description: description,
                 portion: portionSize,
                 unit: selectedUnit,
                 date: targetDate
             )
+            DescribeMealView.clearHistory(for: sessionID)
             presentationMode.wrappedValue.dismiss()
             return
         }
@@ -595,6 +609,7 @@ struct AddMealView: View {
         MealCacheManager.shared.cacheMeal(
             name: description, p: p, f: f, c: c, portion: portionSize, unit: selectedUnit
         )
+        DescribeMealView.clearHistory(for: sessionID)
         presentationMode.wrappedValue.dismiss()
     }
 }

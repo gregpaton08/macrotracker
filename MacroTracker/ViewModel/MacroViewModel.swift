@@ -68,7 +68,7 @@ class MacroViewModel: ObservableObject {
         } catch is CancellationError {
             return nil
         } catch {
-            logger.error("AI Analysis Failed: \(error.localizedDescription)")
+            AppLog.shared.error("AI Analysis", "\"\(description.prefix(80))\" failed: \(error.localizedDescription)")
             errorMessage = "Could not analyze food. Please try again. \(error.localizedDescription)"
             showError = true
             return nil
@@ -77,12 +77,14 @@ class MacroViewModel: ObservableObject {
 
     /// Sends a free-text meal description to Gemini and returns the full
     /// `AIAnalysisResult`, including the per-item breakdown used by `DescribeMealView`.
-    func analyzeDescription(text: String) async -> AIAnalysisResult? {
+    /// Pass `presentAlert: false` when the caller shows the error inline
+    /// (e.g. as a chat bubble) instead of via the global alert.
+    func analyzeDescription(text: String, presentAlert: Bool = true) async -> AIAnalysisResult? {
         setupClient()
 
         guard let gemini = geminiClient else {
             errorMessage = "Google API Key missing. Please check Settings."
-            showError = true
+            showError = presentAlert
             return nil
         }
 
@@ -94,9 +96,9 @@ class MacroViewModel: ObservableObject {
         } catch is CancellationError {
             return nil
         } catch {
-            logger.error("AI description analysis failed: \(error.localizedDescription)")
+            AppLog.shared.error("AI Analysis", "\"\(text.prefix(80))\" failed: \(error.localizedDescription)")
             errorMessage = "Could not analyze food. \(error.localizedDescription)"
-            showError = true
+            showError = presentAlert
             return nil
         }
     }
@@ -122,7 +124,7 @@ class MacroViewModel: ObservableObject {
         } catch is CancellationError {
             return nil
         } catch {
-            logger.error("Label scan failed: \(error.localizedDescription)")
+            AppLog.shared.error("Label Scan", "Failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
             showError = true
             return nil
@@ -150,7 +152,7 @@ class MacroViewModel: ObservableObject {
         } catch is CancellationError {
             return nil
         } catch {
-            logger.error("Recipe scan failed: \(error.localizedDescription)")
+            AppLog.shared.error("Recipe Scan", "Failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
             showError = true
             return nil
@@ -181,7 +183,8 @@ class MacroViewModel: ObservableObject {
             return true
         } catch {
             context.rollback()
-            errorMessage = "Failed to save meal."
+            AppLog.shared.error("Persistence", "Failed to save meal: \(error.localizedDescription)")
+            errorMessage = "Failed to save meal. \(error.localizedDescription)"
             showError = true
             return false
         }
@@ -203,14 +206,74 @@ class MacroViewModel: ObservableObject {
     // MARK: - Background Analysis
 
     /// Fetches macros without triggering the global isLoading or showError UI overlays.
-    private func fetchMacrosQuietly(description: String) async -> (p: Double, c: Double, f: Double, k: Double)? {
+    /// Retries once on transient failure. Returns the macros or the failure reason.
+    private func fetchMacrosQuietly(description: String) async
+        -> Result<(p: Double, c: Double, f: Double, k: Double), Error>
+    {
         setupClient()
-        guard let gemini = geminiClient else { return nil }
-        do {
-            let result = try await gemini.analyzeFood(userText: description)
-            return (result.total_protein, result.total_carbs, result.total_fat, result.total_calories)
-        } catch {
-            return nil
+        guard let gemini = geminiClient else {
+            return .failure(URLError(
+                .userAuthenticationRequired,
+                userInfo: [NSLocalizedDescriptionKey: "Google API Key missing. Add it in Settings."]))
+        }
+
+        var lastError: Error = URLError(.unknown)
+        for attempt in 1...2 {
+            do {
+                let result = try await gemini.analyzeFood(userText: description)
+                return .success((result.total_protein, result.total_carbs, result.total_fat, result.total_calories))
+            } catch is CancellationError {
+                return .failure(CancellationError())
+            } catch {
+                lastError = error
+                if attempt == 1 {
+                    AppLog.shared.warning(
+                        "Background Analysis",
+                        "\"\(description.prefix(80))\" attempt 1 failed, retrying: \(error.localizedDescription)")
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+        }
+        return .failure(lastError)
+    }
+
+    /// Applies a background-analysis result to the saved meal on the main thread
+    /// and records the outcome in the app log.
+    private func finishBackgroundAnalysis(
+        objectID: NSManagedObjectID,
+        result: Result<(p: Double, c: Double, f: Double, k: Double), Error>,
+        cacheAs: (name: String, portion: String, unit: String)?
+    ) async {
+        await MainActor.run {
+            // Re-fetch the object on the main thread
+            guard let savedMeal = try? self.context.existingObject(with: objectID) as? MealEntity else { return }
+
+            switch result {
+            case .success(let res):
+                savedMeal.totalProtein = res.p
+                savedMeal.totalCarbs = res.c
+                savedMeal.totalFat = res.f
+                savedMeal.processingState = .completed
+                AppLog.shared.setMealError(nil, forMealID: savedMeal.id)
+                AppLog.shared.info(
+                    "Background Analysis",
+                    "\"\(savedMeal.summary?.prefix(80) ?? "Meal")\" completed: P\(Int(res.p)) C\(Int(res.c)) F\(Int(res.f))")
+
+                if let cache = cacheAs {
+                    MealCacheManager.shared.cacheMeal(
+                        name: cache.name, p: res.p, f: res.f, c: res.c,
+                        portion: cache.portion, unit: cache.unit
+                    )
+                }
+            case .failure(let error):
+                savedMeal.processingState = .failed
+                let reason = error.localizedDescription
+                AppLog.shared.setMealError(reason, forMealID: savedMeal.id)
+                AppLog.shared.error(
+                    "Background Analysis",
+                    "\"\(savedMeal.summary?.prefix(80) ?? "Meal")\" failed: \(reason)")
+            }
+            try? self.context.save()
         }
     }
 
@@ -231,26 +294,11 @@ class MacroViewModel: ObservableObject {
 
         Task {
             let result = await self.fetchMacrosQuietly(description: query)
-
-            await MainActor.run {
-                // Re-fetch the object on the main thread
-                guard let savedMeal = try? self.context.existingObject(with: objectID) as? MealEntity else { return }
-
-                if let res = result {
-                    savedMeal.totalProtein = res.p
-                    savedMeal.totalCarbs = res.c
-                    savedMeal.totalFat = res.f
-                    savedMeal.processingState = .completed
-
-                    MealCacheManager.shared.cacheMeal(
-                        name: description, p: res.p, f: res.f, c: res.c,
-                        portion: portion, unit: unit
-                    )
-                } else {
-                    savedMeal.processingState = .failed
-                }
-                try? self.context.save()
-            }
+            await self.finishBackgroundAnalysis(
+                objectID: objectID,
+                result: result,
+                cacheAs: (name: description, portion: portion, unit: unit)
+            )
         }
     }
 
@@ -267,18 +315,7 @@ class MacroViewModel: ObservableObject {
 
         Task {
             let result = await self.fetchMacrosQuietly(description: query)
-            await MainActor.run {
-                guard let savedMeal = try? self.context.existingObject(with: objectID) as? MealEntity else { return }
-                if let res = result {
-                    savedMeal.totalProtein = res.p
-                    savedMeal.totalCarbs = res.c
-                    savedMeal.totalFat = res.f
-                    savedMeal.processingState = .completed
-                } else {
-                    savedMeal.processingState = .failed
-                }
-                try? self.context.save()
-            }
+            await self.finishBackgroundAnalysis(objectID: objectID, result: result, cacheAs: nil)
         }
     }
 }

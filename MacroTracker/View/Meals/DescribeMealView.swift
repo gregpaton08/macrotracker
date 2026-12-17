@@ -18,6 +18,8 @@ private struct ChatTurn: Identifiable, Codable {
     let id: UUID
     let userMessage: String
     var result: AIAnalysisResult?
+    /// Set when the analysis for this turn failed; rendered as an error bubble with a retry button.
+    var errorMessage: String?
 
     init(userMessage: String, result: AIAnalysisResult? = nil) {
         self.id = UUID()
@@ -61,6 +63,8 @@ struct DescribeMealView: View {
 
                             if let result = turn.result {
                                 aiResponseBubble(result)
+                            } else if let errorText = turn.errorMessage {
+                                errorBubble(errorText, for: turn)
                             } else if viewModel.isLoading && turn.id == messages.last?.id {
                                 typingIndicator
                             }
@@ -100,11 +104,6 @@ struct DescribeMealView: View {
                     }
                 }
             }
-            .alert("Error", isPresented: $viewModel.showError) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.errorMessage ?? "Unknown error")
-            }
         }
         .onAppear {
             inputFocused = true
@@ -127,6 +126,11 @@ struct DescribeMealView: View {
         if let data = try? JSONEncoder().encode(messages) {
             UserDefaults.standard.set(data, forKey: chatHistoryKey)
         }
+    }
+
+    /// Removes the persisted chat history for a context (called after the meal is saved).
+    static func clearHistory(for contextID: String) {
+        UserDefaults.standard.removeObject(forKey: "ai_chat_history_\(contextID)")
     }
 
     // MARK: - Input Bar
@@ -255,6 +259,36 @@ struct DescribeMealView: View {
         dismiss()
     }
 
+    /// Shown when analysis for a turn failed. Displays the reason and a retry button.
+    @ViewBuilder
+    private func errorBubble(_ message: String, for turn: ChatTurn) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundColor(Theme.over)
+                .frame(width: 28, height: 28)
+                .background(Theme.over.opacity(0.1))
+                .clipShape(Circle())
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+
+                Button {
+                    retry(turn)
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .font(.caption).bold()
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Spacer(minLength: 0)
+        }
+    }
+
     private var typingIndicator: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "sparkles")
@@ -323,13 +357,30 @@ struct DescribeMealView: View {
         messages.append(turn)
         persistMessages()
 
+        analyze(turnID: turn.id, text: trimmed)
+    }
+
+    private func retry(_ turn: ChatTurn) {
+        if let idx = messages.firstIndex(where: { $0.id == turn.id }) {
+            messages[idx].errorMessage = nil
+        }
+        analyze(turnID: turn.id, text: turn.userMessage)
+    }
+
+    /// Runs the analysis and writes the result (or the failure reason) back onto the turn.
+    private func analyze(turnID: UUID, text: String) {
         analysisTask = Task {
-            if let result = await viewModel.analyzeDescription(text: trimmed) {
-                if let idx = messages.firstIndex(where: { $0.id == turn.id }) {
-                    messages[idx].result = result
-                    persistMessages()
-                }
+            let result = await viewModel.analyzeDescription(text: text, presentAlert: false)
+            guard !Task.isCancelled else { return }
+            guard let idx = messages.firstIndex(where: { $0.id == turnID }) else { return }
+
+            if let result = result {
+                messages[idx].result = result
+            } else {
+                messages[idx].errorMessage =
+                    viewModel.errorMessage ?? "Could not analyze the meal. Please try again."
             }
+            persistMessages()
         }
     }
 }

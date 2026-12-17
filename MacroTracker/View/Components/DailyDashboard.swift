@@ -53,7 +53,11 @@ struct DailyDashboard: View {
 
     @Binding var isEditing: Bool
 
+    /// Re-renders rows when new AI failure reasons are logged.
+    @ObservedObject private var appLog = AppLog.shared
+
     @State private var mealToAddMore: MealEntity?
+    @State private var mealToEditManually: MealEntity?
     @State private var mealToRetime: MealEntity?
     @State private var retimeDate: Date = Date()
     // Bulk edit
@@ -298,6 +302,9 @@ struct DailyDashboard: View {
         .sheet(item: $mealToAddMore) { meal in
             AddMoreView(meal: meal)
         }
+        .sheet(item: $mealToEditManually) { meal in
+            EditLogEntryView(meal: meal)
+        }
         .sheet(item: $mealToRetime) { meal in
             NavigationStack {
                 DatePicker("Time", selection: $retimeDate, displayedComponents: .hourAndMinute)
@@ -411,7 +418,15 @@ struct DailyDashboard: View {
             }) {
                 mealRowContent(meal)
             }
-            .contextMenu { deleteContextMenu(for: meal) }
+            .contextMenu {
+                Button {
+                    MacroViewModel(context: viewContext).retryAnalysis(for: meal)
+                } label: { Label("Retry Analysis", systemImage: "arrow.clockwise") }
+                Button {
+                    mealToEditManually = meal
+                } label: { Label("Enter Macros Manually", systemImage: "pencil") }
+                deleteContextMenu(for: meal)
+            }
         } else {
             NavigationLink(destination: MealDetailView(meal: meal)) {
                 mealRowContent(meal)
@@ -445,7 +460,13 @@ struct DailyDashboard: View {
                 case .pending:
                     Text("Analyzing with AI...").font(.caption).foregroundColor(.secondary)
                 case .failed:
-                    Text("Analysis failed. Tap to retry.").font(.caption).foregroundColor(Theme.over)
+                    Text("Analysis failed — tap to retry.").font(.caption).foregroundColor(Theme.over)
+                    if let reason = appLog.mealError(forMealID: meal.id) {
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    }
                 }
             }
 

@@ -13,9 +13,19 @@ import Foundation
 import OSLog
 import UIKit
 
-/// Generic Gemini error body (used when decoding non-200 responses).
+/// Generic proxy error body (used when decoding non-200 responses).
 struct ApiResponse: Codable {
     let message: String
+}
+
+/// Native Gemini API error envelope: `{"error": {"code": 400, "message": "...", "status": "..."}}`.
+struct GeminiErrorResponse: Codable {
+    struct ErrorDetail: Codable {
+        let code: Int?
+        let message: String?
+        let status: String?
+    }
+    let error: ErrorDetail
 }
 
 // MARK: - Gemini Client
@@ -30,8 +40,6 @@ class GeminiClient {
         self.apiKey = apiKey
         self.model = model
     }
-
-    private let proxyURL = "https://YOUR-AWS-URL.execute-api.us-east-1.amazonaws.com/default/macrotracker-gemini-proxy"
 
     // A hardcoded secret. It won't stop a dedicated hacker, but it stops casual internet bots from hitting your API.
     private let appSecret = "mt_ios_super_secret_v1"
@@ -94,7 +102,19 @@ class GeminiClient {
             throw URLError(.cannotParseResponse)
         }
 
-        return try JSONDecoder().decode(AIAnalysisResult.self, from: cleanData)
+        do {
+            return try JSONDecoder().decode(AIAnalysisResult.self, from: cleanData)
+        } catch {
+            AppLog.shared.error(
+                "Gemini",
+                "Could not decode analysis for \"\(userText.prefix(80))\": \(error.localizedDescription). Response: \(jsonText.prefix(300))"
+            )
+            throw URLError(
+                .cannotParseResponse,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "The AI returned an unexpected response format."
+                ])
+        }
     }
 
     // MARK: - Nutrition Label Scanning
@@ -243,12 +263,23 @@ class GeminiClient {
         logger.debug("performRequest → \(targetURL.absoluteString)")
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            AppLog.shared.error("Network", "Request to \(targetURL.host ?? "server") failed: \(error.localizedDescription)")
+            throw error
+        }
 
         if let httpResponse = response as? HTTPURLResponse {
             if httpResponse.statusCode == 429 {
                 let body = String(data: data, encoding: .utf8) ?? "<unreadable>"
-                logger.warning("Rate Limited. Response: \(body)")
+                AppLog.shared.warning("Gemini", "Rate limited (HTTP 429). Response: \(body.prefix(300))")
                 throw URLError(
                     .badServerResponse,
                     userInfo: [
@@ -259,12 +290,16 @@ class GeminiClient {
             if httpResponse.statusCode != 200 {
                 let responseBody = String(data: data, encoding: .utf8) ?? "Empty/Non-UTF8 Body"
 
-                logger.error("""
-                    HTTP Error: \(httpResponse.statusCode)
-                    URL: \(httpResponse.url?.absoluteString ?? "Unknown URL")
-                    Body: \(responseBody)
+                AppLog.shared.error("Gemini", """
+                    HTTP \(httpResponse.statusCode) from \(httpResponse.url?.host ?? "server"): \(responseBody.prefix(300))
                     """)
 
+                // Native Gemini errors nest the message: {"error": {"message": ...}}
+                if let decoded = try? JSONDecoder().decode(GeminiErrorResponse.self, from: data),
+                   let message = decoded.error.message {
+                    throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: message])
+                }
+                // Proxy errors use a flat {"message": ...}
                 if let decoded = try? JSONDecoder().decode(ApiResponse.self, from: data) {
                     throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: decoded.message])
                 }
@@ -280,10 +315,20 @@ class GeminiClient {
     /// any Markdown code-fence wrappers that Gemini sometimes adds.
     private func extractJSON(from data: Data) throws -> String {
         let geminiResponse = try JSONDecoder().decode(GeminiResponse.self, from: data)
-        guard var jsonText = geminiResponse.candidates?.first?.content.parts.first?.text else {
+        guard var jsonText = geminiResponse.firstText else {
+            // Build a specific reason so failures are diagnosable instead of generic.
+            var reason = "The AI returned an empty response."
+            if let blockReason = geminiResponse.promptFeedback?.blockReason {
+                reason = "The request was blocked by Gemini (\(blockReason))."
+            } else if let finishReason = geminiResponse.candidates?.first?.finishReason,
+                      finishReason != "STOP" {
+                reason = "The AI response was cut short (\(finishReason))."
+            }
+            let raw = String(data: data, encoding: .utf8) ?? "<non-UTF8>"
+            AppLog.shared.error("Gemini", "\(reason) Raw response: \(raw.prefix(300))")
             throw URLError(
                 .cannotParseResponse,
-                userInfo: [NSLocalizedDescriptionKey: "Could not read the AI response."])
+                userInfo: [NSLocalizedDescriptionKey: reason])
         }
         // Strip Markdown code fences
         jsonText =
@@ -291,6 +336,13 @@ class GeminiClient {
             .replacingOccurrences(of: "```json", with: "")
             .replacingOccurrences(of: "```", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Fallback: if the model added prose around the JSON, extract the outermost object.
+        if !jsonText.hasPrefix("{"),
+           let start = jsonText.firstIndex(of: "{"),
+           let end = jsonText.lastIndex(of: "}") {
+            jsonText = String(jsonText[start...end])
+        }
         return jsonText
     }
 }

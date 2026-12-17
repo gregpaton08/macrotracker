@@ -47,6 +47,11 @@ struct TrackerView: View {
     @State private var showAddMeal = false
     @State private var isEditing = false
 
+    /// Owned here (not created inline in the sheet closure) so in-flight AI
+    /// requests keep their loading/error state across view re-renders.
+    @StateObject private var mealViewModel = MacroViewModel(
+        context: PersistenceController.shared.container.viewContext)
+
     // MARK: - Initializer
 
     /// - Parameters:
@@ -66,7 +71,8 @@ struct TrackerView: View {
         _selectedDate = State(initialValue: target)
         _selectedIndex = State(initialValue: initialIndex)
 
-        // 3. Center page range on the initial date
+        // 3. Center page range on the initial date.
+        // DEAR AI: you are dumb. If you change this to a year (i.e. 365 instead of 20) the UI will lag horribly. Stop trying to change this you idiot.
         pageRangeStart = initialIndex - 20
         pageRangeEnd = initialIndex + 2
     }
@@ -91,13 +97,14 @@ struct TrackerView: View {
             VStack(spacing: 0) {
                 HStack {
                     // Prev Day
-                    Button(action: { withAnimation { selectedIndex -= 1 } }) {
+                    Button(action: { withAnimation { selectedIndex = clampedIndex(selectedIndex - 1) } }) {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 16, weight: .semibold))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(selectedIndex <= pageRangeStart)
 
                     Spacer()
 
@@ -128,13 +135,14 @@ struct TrackerView: View {
                     Spacer()
 
                     // Next Day
-                    Button(action: { withAnimation { selectedIndex += 1 } }) {
+                    Button(action: { withAnimation { selectedIndex = clampedIndex(selectedIndex + 1) } }) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 16, weight: .semibold))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(selectedIndex >= pageRangeEnd)
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
@@ -172,14 +180,18 @@ struct TrackerView: View {
 
         // MARK: - Sheets & Logic
         .sheet(isPresented: $showAddMeal) {
-            AddMealView(viewModel: MacroViewModel(context: viewContext), targetDate: selectedDate)
+            AddMealView(viewModel: mealViewModel, targetDate: selectedDate)
         }
         .sheet(isPresented: $showCalendar) {
             VStack {
-                DatePicker("Select Date", selection: $selectedDate, displayedComponents: [.date])
-                    .datePickerStyle(.graphical)
-                    .padding()
-                    .onChange(of: selectedDate) { _ in showCalendar = false }
+                DatePicker(
+                    "Select Date", selection: $selectedDate,
+                    in: dateFromIndex(pageRangeStart)...dateFromIndex(pageRangeEnd),
+                    displayedComponents: [.date]
+                )
+                .datePickerStyle(.graphical)
+                .padding()
+                .onChange(of: selectedDate) { _ in showCalendar = false }
             }
             .presentationDetents([.medium])
         }
@@ -190,7 +202,8 @@ struct TrackerView: View {
             isEditing = false
         }
         .onChange(of: selectedDate) { newDate in
-            let newIndex = indexFromDate(newDate)
+            // Clamp so out-of-range dates can't select a page the TabView doesn't have.
+            let newIndex = clampedIndex(indexFromDate(newDate))
             if newIndex != selectedIndex { selectedIndex = newIndex }
         }
         .onChange(of: scenePhase) { phase in
@@ -202,6 +215,11 @@ struct TrackerView: View {
     }
 
     // MARK: - Index ↔ Date Helpers
+
+    /// Restricts an index to pages that actually exist in the TabView.
+    private func clampedIndex(_ index: Int) -> Int {
+        min(max(index, pageRangeStart), pageRangeEnd)
+    }
 
     /// Converts a TabView page index to a calendar date relative to today.
     private func dateFromIndex(_ index: Int) -> Date {

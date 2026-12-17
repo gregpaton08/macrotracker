@@ -153,6 +153,18 @@ struct EditLogEntryView: View {
                         if let pu = portionUt, MealEntity.validUnits.contains(pu) {
                             self.portionUnit = pu
                         }
+                        // Rebase densities on the applied values so subsequent portion
+                        // edits scale from the AI macros instead of the old meal's.
+                        let portionValue = Double(self.portion) ?? 0
+                        if portionValue > 0 {
+                            densityF = fat / portionValue
+                            densityC = carbs / portionValue
+                            densityP = protein / portionValue
+                        } else {
+                            densityF = 0
+                            densityC = 0
+                            densityP = 0
+                        }
                     }
                 )
             }
@@ -253,6 +265,12 @@ struct EditLogEntryView: View {
         meal.totalFat = newF
         meal.portion = newPortion
         meal.portionUnit = portionUnit
+
+        // Manually entering values resolves a failed/pending AI analysis.
+        if meal.processingState != .completed {
+            meal.processingState = .completed
+            AppLog.shared.setMealError(nil, forMealID: meal.id)
+        }
 
         do {
             try viewContext.save()

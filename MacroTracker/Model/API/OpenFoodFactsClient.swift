@@ -97,12 +97,10 @@ class OpenFoodFactsClient {
             return nil
         }
 
-        let name =
-            if product.brands != nil {
-                "\(product.brands ?? "") \(product.product_name ?? "")"
-            } else {
-                "Unknown Product"
-            }
+        let nameParts = [product.brands, product.product_name]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let name = nameParts.isEmpty ? "Unknown Product" : nameParts.joined(separator: " ")
 
         let (sq, squ, f, c, p) =
             if nuts.fat_serving != nil, nuts.carbohydrates_serving != nil,
