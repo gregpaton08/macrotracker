@@ -15,6 +15,11 @@ import SwiftUI
 @main
 struct MacroTrackerApp: App {
     let persistenceController = PersistenceController.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        EnergySource.migrateLegacySettings()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -40,7 +45,15 @@ struct MacroTrackerApp: App {
                 ContentView()
                     .environment(
                         \.managedObjectContext, persistenceController.container.viewContext)
-                    .task { purgeOrphanedChatHistories() }
+                    .task {
+                        purgeOrphanedChatHistories()
+                        await HealthSyncService.shared.syncOnOpen()
+                    }
+                    .onChange(of: scenePhase) { _, newPhase in
+                        if newPhase == .active {
+                            Task { await HealthSyncService.shared.syncOnOpen() }
+                        }
+                    }
             }
         }
     }

@@ -8,14 +8,13 @@
 //  Displays:
 //    - Calorie math row (Eaten − Burned = Net)
 //    - Three macro progress rings (Fat / Carbs / Protein)
-//    - HealthKit workout breakdown (iOS only)
+//    - Workout breakdown (Workouts-only energy mode), from data saved by HealthSyncService
 //    - Meal list grouped by time proximity: meals within 20 minutes of each
 //      other form a group, with a header showing the time range.
 //
 
 import CoreData
 import Foundation
-import HealthKit
 import SwiftUI
 
 // MARK: - Time-Proximity Meal Group
@@ -64,17 +63,16 @@ struct DailyDashboard: View {
     @State private var selectedMealIDs: Set<NSManagedObjectID> = []
     @State private var showBulkRetime = false
     @State private var bulkRetimeDate: Date = Date()
-    @State private var caloriesBurned: Double = 0.0
-    #if os(iOS)
-        @State private var workouts: [HKWorkout] = []
-    #endif
 
-    @AppStorage("combine_workouts_and_steps") var combineSources: Bool = false
-    @AppStorage("energy_source") var energySource: String = "active"
-    @AppStorage("show_workouts_total_energy") var showWorkoutsInTotalMode: Bool = false
-    @State private var basalEnergy: Double = 0.0
+    /// HealthKit data persisted by HealthSyncService for this day.
+    @FetchRequest var energyRows: FetchedResults<DailyEnergyEntity>
+    @FetchRequest var workouts: FetchedResults<WorkoutEntity>
+
+    @AppStorage(EnergySource.storageKey) var energySource: EnergySource = .active
 
     // MARK: - Workout Type Filters
+    // Not read directly (see WorkoutCategory.enabled()); declared so the view
+    // re-renders when a filter changes in Settings.
 
     @AppStorage("workout_filter_run")      var filterRun: Bool = true
     @AppStorage("workout_filter_cycle")    var filterCycle: Bool = true
@@ -117,6 +115,16 @@ struct DailyDashboard: View {
                 startOfDay as NSDate, endOfDay as NSDate),
             animation: .default
         )
+        _energyRows = FetchRequest(
+            sortDescriptors: [NSSortDescriptor(keyPath: \DailyEnergyEntity.lastSynced, ascending: false)],
+            predicate: NSPredicate(format: "date == %@", startOfDay as NSDate)
+        )
+        _workouts = FetchRequest(
+            sortDescriptors: [NSSortDescriptor(keyPath: \WorkoutEntity.endDate, ascending: false)],
+            predicate: NSPredicate(
+                format: "startDate >= %@ AND startDate < %@",
+                startOfDay as NSDate, endOfDay as NSDate)
+        )
     }
 
     // MARK: - Computed Totals
@@ -126,31 +134,14 @@ struct DailyDashboard: View {
     var totalF: Double { meals.reduce(0) { $0 + $1.totalFat     } }
     var totalKcal: Double { meals.reduce(0) { $0 + $1.totalCalories } }
 
-    #if os(iOS)
-        var filteredWorkouts: [HKWorkout] {
-            let enabled: [String: Bool] = [
-                "run": filterRun, "cycle": filterCycle, "walk": filterWalk,
-                "strength": filterStrength, "hiit": filterHIIT,
-                "yoga": filterYoga, "swim": filterSwim, "other": filterOther
-            ]
-            return workouts.filter { enabled[$0.workoutActivityType.filterKey] ?? true }
-        }
-    #endif
-
-    var workoutKcal: Double {
-        #if os(iOS)
-            return filteredWorkouts.reduce(0) {
-                $0 + ($1.totalEnergyBurned?.doubleValue(for: .kilocalorie()) ?? 0)
-            }
-        #else
-            return 0
-        #endif
+    var filteredWorkouts: [WorkoutEntity] {
+        let enabled = WorkoutCategory.enabled()
+        return workouts.filter { enabled.contains($0.category) }
     }
 
     var finalBurned: Double {
-        if energySource == "total" { return caloriesBurned + basalEnergy }
-        if combineSources { return caloriesBurned + workoutKcal }
-        return caloriesBurned
+        energySource.burned(
+            energy: energyRows.first, workouts: Array(workouts), enabled: WorkoutCategory.enabled())
     }
 
     // MARK: - Time-Proximity Grouping
@@ -189,25 +180,18 @@ struct DailyDashboard: View {
 
                         Text("-").foregroundColor(.secondary)
 
-                        Button(action: {
-                            if energySource != "total" { combineSources.toggle() }
-                        }) {
-                            VStack(spacing: 2) {
-                                HStack(spacing: 2) {
-                                    Text("Burned")
-                                    Image(systemName: energySource == "total"
-                                          ? "bolt.fill"
-                                          : (combineSources ? "plus.circle.fill" : "flame.fill"))
-                                        .font(.caption2)
-                                }
-                                .font(.caption).bold().foregroundColor(.secondary)
-
-                                Text("\(Int(finalBurned))")
-                                    .font(.system(.title3, design: .rounded)).bold().foregroundColor(.orange)
-                                    .contentTransition(.numericText())
+                        VStack(spacing: 2) {
+                            HStack(spacing: 2) {
+                                Text("Burned")
+                                Image(systemName: energySource.icon)
+                                    .font(.caption2)
                             }
+                            .font(.caption).bold().foregroundColor(.secondary)
+
+                            Text("\(Int(finalBurned))")
+                                .font(.system(.title3, design: .rounded)).bold().foregroundColor(.orange)
+                                .contentTransition(.numericText())
                         }
-                        .buttonStyle(.plain)
 
                         Text("=").foregroundColor(.secondary)
 
@@ -225,32 +209,29 @@ struct DailyDashboard: View {
                     }
                     .padding(.horizontal, 10)
 
-                    // 3. WORKOUTS (iOS only)
-                    #if os(iOS)
-                        if !filteredWorkouts.isEmpty
-                            && (energySource != "total" || showWorkoutsInTotalMode) {
-                            Divider()
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Workouts")
-                                    .font(.caption).bold().foregroundColor(.secondary)
-                                    .textCase(.uppercase)
+                    // 3. WORKOUTS — only in Workouts mode, where they make up "Burned".
+                    // In Active/Total they're already inside the total, so listing
+                    // them would read as if they were added on top.
+                    if energySource == .workouts && !filteredWorkouts.isEmpty {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Workouts")
+                                .font(.caption).bold().foregroundColor(.secondary)
+                                .textCase(.uppercase)
 
-                                ForEach(filteredWorkouts, id: \.uuid) { workout in
-                                    HStack {
-                                        Image(systemName: workout.workoutActivityType.icon)
-                                            .foregroundColor(.orange)
-                                        Text(workout.workoutActivityType.name)
-                                            .font(.subheadline).bold()
-                                        Spacer()
-                                        if let energy = workout.totalEnergyBurned {
-                                            Text("\(Int(energy.doubleValue(for: .kilocalorie()))) kcal")
-                                                .font(.system(.subheadline, design: .rounded)).bold().monospacedDigit()
-                                        }
-                                    }
+                            ForEach(filteredWorkouts) { workout in
+                                HStack {
+                                    Image(systemName: workout.category.icon)
+                                        .foregroundColor(.orange)
+                                    Text(workout.category.name)
+                                        .font(.subheadline).bold()
+                                    Spacer()
+                                    Text("\(Int(workout.kcal)) kcal")
+                                        .font(.system(.subheadline, design: .rounded)).bold().monospacedDigit()
                                 }
                             }
                         }
-                    #endif
+                    }
                 }
                 .padding(.vertical, 16)
             }
@@ -354,26 +335,14 @@ struct DailyDashboard: View {
             .presentationDetents([.height(280)])
         }
         .task(id: date) {
-            caloriesBurned = await HealthManager.shared.fetchCaloriesBurned(for: date)
-            basalEnergy    = await HealthManager.shared.fetchBasalEnergyBurned(for: date)
-            #if os(iOS)
-                workouts = await HealthManager.shared.fetchWorkouts(for: date)
-            #endif
+            await HealthSyncService.shared.refreshIfStale(date)
         }
         .onAppear {
             loadDailyGoals()
-            HealthManager.shared.requestAuthorization()
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 loadDailyGoals()
-                Task {
-                    caloriesBurned = await HealthManager.shared.fetchCaloriesBurned(for: date)
-                    basalEnergy    = await HealthManager.shared.fetchBasalEnergyBurned(for: date)
-                    #if os(iOS)
-                        workouts = await HealthManager.shared.fetchWorkouts(for: date)
-                    #endif
-                }
             }
         }
     }
@@ -553,49 +522,3 @@ struct DailyDashboard: View {
         }
     }
 }
-
-// MARK: - HKWorkoutActivityType Helpers
-
-#if os(iOS)
-    import HealthKit
-    extension HKWorkoutActivityType {
-        var filterKey: String {
-            switch self {
-            case .running:  return "run"
-            case .cycling:  return "cycle"
-            case .walking:  return "walk"
-            case .traditionalStrengthTraining, .functionalStrengthTraining: return "strength"
-            case .highIntensityIntervalTraining: return "hiit"
-            case .yoga:     return "yoga"
-            case .swimming: return "swim"
-            default:        return "other"
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .running:  return "figure.run.circle.fill"
-            case .cycling:  return "figure.outdoor.cycle"
-            case .walking:  return "figure.walk.circle.fill"
-            case .traditionalStrengthTraining, .functionalStrengthTraining: return "dumbbell.fill"
-            case .highIntensityIntervalTraining: return "bolt.heart.fill"
-            case .yoga:     return "figure.yoga"
-            case .swimming: return "figure.pool.swim"
-            default:        return "figure.run.circle.fill"
-            }
-        }
-
-        var name: String {
-            switch self {
-            case .running:  return "Run"
-            case .cycling:  return "Cycle"
-            case .walking:  return "Walk"
-            case .traditionalStrengthTraining, .functionalStrengthTraining: return "Strength"
-            case .highIntensityIntervalTraining: return "HIIT"
-            case .yoga:     return "Yoga"
-            case .swimming: return "Swim"
-            default:        return "Workout"
-            }
-        }
-    }
-#endif

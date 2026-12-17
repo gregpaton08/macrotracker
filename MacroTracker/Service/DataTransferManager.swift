@@ -5,8 +5,10 @@
 //  Created by Gregory Paton on 2/8/26.
 //
 //  JSON export/import for backup & restore.
-//  Exports all MealEntity rows and CachedMealEntity templates into a
-//  single versioned JSON file. Imports de-duplicate meals by UUID.
+//  Exports all MealEntity rows, CachedMealEntity templates, and saved
+//  HealthKit data (DailyEnergyEntity, WorkoutEntity) into a single versioned
+//  JSON file. Imports de-duplicate meals and workouts by UUID and daily
+//  energy by date.
 //
 
 import CoreData
@@ -21,6 +23,27 @@ struct AppDataExport: Codable {
     let exportedAt: Date
     let meals: [MealExport]
     let savedTemplates: [SavedTemplateExport]
+    // Added in version 2; optional so version 1 backups still decode.
+    let dailyEnergy: [DailyEnergyExport]?
+    let workouts: [WorkoutExport]?
+}
+
+/// One day of HealthKit energy totals serialized for export.
+struct DailyEnergyExport: Codable {
+    let date: Date
+    let activeKcal: Double
+    let basalKcal: Double
+}
+
+/// A HealthKit workout serialized for export.
+struct WorkoutExport: Codable {
+    let id: UUID
+    /// Raw `HKWorkoutActivityType` value.
+    let activityType: Int64
+    let startDate: Date
+    let endDate: Date
+    let duration: Double
+    let kcal: Double
 }
 
 /// A single logged meal serialized for export.
@@ -91,12 +114,34 @@ class DataTransferManager: ObservableObject {
             )
         }
 
-        // 3. Encode to JSON
+        // 3. Fetch Saved HealthKit Data
+        let energyRequest: NSFetchRequest<DailyEnergyEntity> = DailyEnergyEntity.fetchRequest()
+        energyRequest.sortDescriptors = [NSSortDescriptor(keyPath: \DailyEnergyEntity.date, ascending: true)]
+        let energyExports = ((try? context.fetch(energyRequest)) ?? []).compactMap { row in
+            row.date.map {
+                DailyEnergyExport(date: $0, activeKcal: row.activeKcal, basalKcal: row.basalKcal)
+            }
+        }
+
+        let workoutRequest: NSFetchRequest<WorkoutEntity> = WorkoutEntity.fetchRequest()
+        workoutRequest.sortDescriptors = [NSSortDescriptor(keyPath: \WorkoutEntity.startDate, ascending: true)]
+        let workoutExports = ((try? context.fetch(workoutRequest)) ?? []).compactMap { workout -> WorkoutExport? in
+            guard let id = workout.id, let start = workout.startDate, let end = workout.endDate else {
+                return nil
+            }
+            return WorkoutExport(
+                id: id, activityType: workout.activityType, startDate: start, endDate: end,
+                duration: workout.duration, kcal: workout.kcal)
+        }
+
+        // 4. Encode to JSON
         let exportData = AppDataExport(
-            version: 1,
+            version: 2,
             exportedAt: Date(),
             meals: mealExports,
-            savedTemplates: templateExports
+            savedTemplates: templateExports,
+            dailyEnergy: energyExports,
+            workouts: workoutExports
         )
 
         do {
@@ -105,7 +150,7 @@ class DataTransferManager: ObservableObject {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(exportData)
 
-            // 4. Save to Temporary File
+            // 5. Save to Temporary File
             let fileName =
                 "MacroTracker_Backup_\(Int(Date().timeIntervalSince1970)).json"
             let tempURL = FileManager.default.temporaryDirectory
@@ -156,13 +201,44 @@ class DataTransferManager: ObservableObject {
                 }
             }
 
-            // C. Save
+            // B. Import Daily Energy (fill days not already stored; HealthKit
+            //    refreshes overwrite these later anyway)
+            for item in importData.dailyEnergy ?? [] {
+                let day = Calendar.current.startOfDay(for: item.date)
+                let fetch: NSFetchRequest<DailyEnergyEntity> = DailyEnergyEntity.fetchRequest()
+                fetch.predicate = NSPredicate(format: "date == %@", day as NSDate)
+                fetch.fetchLimit = 1
+                if (try? self.context.count(for: fetch)) ?? 0 == 0 {
+                    let row = DailyEnergyEntity(context: self.context)
+                    row.date = day
+                    row.activeKcal = item.activeKcal
+                    row.basalKcal = item.basalKcal
+                }
+            }
+
+            // C. Import Workouts (de-duplicated by HealthKit UUID)
+            for item in importData.workouts ?? [] {
+                let fetch: NSFetchRequest<WorkoutEntity> = WorkoutEntity.fetchRequest()
+                fetch.predicate = NSPredicate(format: "id == %@", item.id as CVarArg)
+                fetch.fetchLimit = 1
+                if (try? self.context.count(for: fetch)) ?? 0 == 0 {
+                    let workout = WorkoutEntity(context: self.context)
+                    workout.id = item.id
+                    workout.activityType = item.activityType
+                    workout.startDate = item.startDate
+                    workout.endDate = item.endDate
+                    workout.duration = item.duration
+                    workout.kcal = item.kcal
+                }
+            }
+
+            // D. Save
             if self.context.hasChanges {
                 try self.context.save()
             }
         }
 
-        // B. Import Templates (on MainActor for CoreData thread safety)
+        // E. Import Templates (on MainActor for CoreData thread safety)
         await MainActor.run {
             for item in importData.savedTemplates {
                 MealCacheManager.shared.cacheMeal(

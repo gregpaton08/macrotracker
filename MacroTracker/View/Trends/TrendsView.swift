@@ -4,7 +4,6 @@
 //
 
 import CoreData
-import HealthKit
 import SwiftUI
 
 // MARK: - Trend Data Models
@@ -53,9 +52,8 @@ struct TrendItem: Identifiable {
 struct TrendsView: View {
     @Environment(\.managedObjectContext) private var viewContext
 
-    // Read the user's energy settings so the math matches the DailyDashboard
-    @AppStorage("energy_source") var energySource: String = "active"
-    @AppStorage("combine_workouts_and_steps") var combineSources: Bool = false
+    // Read the user's energy setting so the math matches the DailyDashboard
+    @AppStorage(EnergySource.storageKey) var energySource: EnergySource = .active
 
     @State private var isLoading = true
     @State private var trends: [TrendItem] = []
@@ -112,27 +110,33 @@ struct TrendsView: View {
         let currentMeals = MacroStatsService.dailyTotals(from: windowMid, to: windowEnd, context: viewContext)
         let previousMeals = MacroStatsService.dailyTotals(from: windowStart, to: windowMid, context: viewContext)
 
-        // 2. Fetch HealthKit Burned Calories
+        // 2. Burned Calories from the HealthKit data saved by HealthSyncService
+        let energyRequest: NSFetchRequest<DailyEnergyEntity> = DailyEnergyEntity.fetchRequest()
+        energyRequest.predicate = NSPredicate(
+            format: "date >= %@ AND date < %@", windowStart as NSDate, windowEnd as NSDate)
+        let energyByDay = Dictionary(
+            ((try? viewContext.fetch(energyRequest)) ?? []).compactMap { row in
+                row.date.map { ($0, row) }
+            },
+            uniquingKeysWith: { first, _ in first })
+
+        let workoutRequest: NSFetchRequest<WorkoutEntity> = WorkoutEntity.fetchRequest()
+        workoutRequest.predicate = NSPredicate(
+            format: "startDate >= %@ AND startDate < %@", windowStart as NSDate, windowEnd as NSDate)
+        let workoutsByDay = Dictionary(grouping: (try? viewContext.fetch(workoutRequest)) ?? []) {
+            calendar.startOfDay(for: $0.startDate ?? .distantPast)
+        }
+
+        let enabledCategories = WorkoutCategory.enabled()
         var currentBurned = [Double]()
         var previousBurned = [Double]()
 
         for i in 0..<14 {
             let targetDate = calendar.date(byAdding: .day, value: -i, to: today)!
-            let active = await HealthManager.shared.fetchCaloriesBurned(for: targetDate)
-
-            var totalForDay = active
-
-            // Replicate the math logic from DailyDashboard based on user settings
-            if energySource == "total" {
-                let basal = await HealthManager.shared.fetchBasalEnergyBurned(for: targetDate)
-                totalForDay += basal
-            } else if combineSources {
-                #if os(iOS)
-                let workouts = await HealthManager.shared.fetchWorkouts(for: targetDate)
-                let workoutKcal = workouts.reduce(0) { $0 + ($1.totalEnergyBurned?.doubleValue(for: .kilocalorie()) ?? 0) }
-                totalForDay += workoutKcal
-                #endif
-            }
+            let totalForDay = energySource.burned(
+                energy: energyByDay[targetDate],
+                workouts: workoutsByDay[targetDate] ?? [],
+                enabled: enabledCategories)
 
             if i < 7 {
                 currentBurned.append(totalForDay)
@@ -163,9 +167,9 @@ struct TrendsView: View {
         // 4. Build Cards
         var newTrends: [TrendItem] = []
 
-        // Active Energy
+        // Burned Energy (titled by the selected mode)
         newTrends.append(buildCard(
-            title: "Active Energy", icon: "flame.fill", iconColor: .orange,
+            title: energySource.trendTitle, icon: energySource.icon, iconColor: .orange,
             cur: curBurned, prev: prevBurned, unit: "kcal",
             higherIsBetter: true,
             msgUp: "You're burning more energy a day on average.",

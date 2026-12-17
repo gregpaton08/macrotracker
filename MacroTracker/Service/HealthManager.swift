@@ -4,9 +4,9 @@
 //
 //  Created by Gregory Paton on 2/2/26.
 //
-//  Singleton that reads active energy burned and workout data from HealthKit.
-//  Provides async helpers consumed by DailyDashboard to display calorie burn
-//  and workout breakdowns.
+//  Singleton that reads active energy, basal (resting) energy, and workouts
+//  from HealthKit. Queries cover date ranges with per-day buckets so
+//  HealthSyncService can backfill and refresh many days at once.
 //
 
 import Foundation
@@ -29,132 +29,91 @@ class HealthManager: ObservableObject {
 
     // MARK: - Authorization
 
-    /// Requests read-only access to active energy burned and workout samples.
-    func requestAuthorization() {
+    /// Requests read-only access to active energy, basal energy, and workouts.
+    /// Returns once the user has answered the prompt (immediately if they already have).
+    func requestAuthorization() async {
         #if os(iOS)
             guard HKHealthStore.isHealthDataAvailable() else {
                 logger.warning("HealthKit not available on this device.")
                 return
             }
 
-            // 1. Add .workoutType() to the read list
-            let activeEnergy = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned)!
-            let basalEnergy = HKQuantityType.quantityType(forIdentifier: .basalEnergyBurned)!
-            let workoutType = HKObjectType.workoutType()
+            let readTypes: Set<HKObjectType> = [
+                HKQuantityType(.activeEnergyBurned),
+                HKQuantityType(.basalEnergyBurned),
+                HKObjectType.workoutType()
+            ]
 
-            let readTypes: Set<HKObjectType> = [activeEnergy, basalEnergy, workoutType]
-
-            healthStore.requestAuthorization(toShare: [], read: readTypes) { success, error in
-                if let error = error {
-                    self.logger.error("HealthKit auth error: \(error.localizedDescription)")
-                }
-                if !success {
-                    self.logger.warning(
-                        "HealthKit authorization denied. Calorie data will be unavailable.")
-                    DispatchQueue.main.async {
-                        self.authorizationDenied = true
-                    }
-                }
+            do {
+                try await healthStore.requestAuthorization(toShare: [], read: readTypes)
+            } catch {
+                logger.error("HealthKit auth error: \(error.localizedDescription)")
+                await MainActor.run { self.authorizationDenied = true }
             }
         #endif
     }
 
-    // MARK: - Active Energy
+    // MARK: - Energy
 
-    /// Returns total active energy burned (kcal) for the given calendar day.
-    func fetchCaloriesBurned(for date: Date) async -> Double {
-        #if os(iOS)
-            guard HKHealthStore.isHealthDataAvailable() else { return 0 }
-            let calorieType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned)!
+    /// Returns kcal per calendar day (keyed by start of day) for `[start, end)`.
+    /// Days with no samples are omitted.
+    #if os(iOS)
+        func fetchDailyEnergy(
+            _ identifier: HKQuantityTypeIdentifier, from start: Date, to end: Date
+        ) async -> [Date: Double] {
+            guard HKHealthStore.isHealthDataAvailable() else { return [:] }
             let calendar = Calendar.current
-            let startOfDay = calendar.startOfDay(for: date)
-            let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay)!
+            let rangeStart = calendar.startOfDay(for: start)
             let predicate = HKQuery.predicateForSamples(
-                withStart: startOfDay, end: endOfDay, options: .strictStartDate)
+                withStart: rangeStart, end: end, options: .strictStartDate)
 
             return await withCheckedContinuation { continuation in
-                let query = HKStatisticsQuery(
-                    quantityType: calorieType, quantitySamplePredicate: predicate,
-                    options: .cumulativeSum
-                ) { _, result, _ in
-                    guard let result = result, let sum = result.sumQuantity() else {
-                        continuation.resume(returning: 0.0)
-                        return
+                let query = HKStatisticsCollectionQuery(
+                    quantityType: HKQuantityType(identifier),
+                    quantitySamplePredicate: predicate,
+                    options: .cumulativeSum,
+                    anchorDate: rangeStart,
+                    intervalComponents: DateComponents(day: 1)
+                )
+                query.initialResultsHandler = { _, collection, error in
+                    if let error = error {
+                        self.logger.error("Energy query failed: \(error.localizedDescription)")
                     }
-                    continuation.resume(returning: sum.doubleValue(for: HKUnit.kilocalorie()))
+                    var totals: [Date: Double] = [:]
+                    collection?.enumerateStatistics(from: rangeStart, to: end) { stats, _ in
+                        if let sum = stats.sumQuantity() {
+                            totals[calendar.startOfDay(for: stats.startDate)] =
+                                sum.doubleValue(for: .kilocalorie())
+                        }
+                    }
+                    continuation.resume(returning: totals)
                 }
                 healthStore.execute(query)
             }
-        #else
-            return 0.0
-        #endif
-    }
-
-    // MARK: - Basal Energy
-
-    /// Returns total basal (resting) energy burned (kcal) for the given calendar day.
-    func fetchBasalEnergyBurned(for date: Date) async -> Double {
-        #if os(iOS)
-            guard HKHealthStore.isHealthDataAvailable() else { return 0 }
-            let basalType = HKQuantityType.quantityType(forIdentifier: .basalEnergyBurned)!
-            let calendar = Calendar.current
-            let startOfDay = calendar.startOfDay(for: date)
-            let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay)!
-            let predicate = HKQuery.predicateForSamples(
-                withStart: startOfDay, end: endOfDay, options: .strictStartDate)
-
-            return await withCheckedContinuation { continuation in
-                let query = HKStatisticsQuery(
-                    quantityType: basalType, quantitySamplePredicate: predicate,
-                    options: .cumulativeSum
-                ) { _, result, _ in
-                    guard let result = result, let sum = result.sumQuantity() else {
-                        continuation.resume(returning: 0.0)
-                        return
-                    }
-                    continuation.resume(returning: sum.doubleValue(for: HKUnit.kilocalorie()))
-                }
-                healthStore.execute(query)
-            }
-        #else
-            return 0.0
-        #endif
-    }
+        }
+    #endif
 
     // MARK: - Workouts
 
-    /// Returns all `HKWorkout` samples recorded on the given calendar day,
-    /// sorted by end date (newest first).
-    func fetchWorkouts(for date: Date) async -> [HKWorkout] {
-        #if os(iOS)
+    /// Returns all `HKWorkout` samples that started in `[start, end)`.
+    #if os(iOS)
+        func fetchWorkouts(from start: Date, to end: Date) async -> [HKWorkout] {
             guard HKHealthStore.isHealthDataAvailable() else { return [] }
-
-            let calendar = Calendar.current
-            let startOfDay = calendar.startOfDay(for: date)
-            let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay)!
-
-            // Predicate: Workouts that happened today
             let predicate = HKQuery.predicateForSamples(
-                withStart: startOfDay, end: endOfDay, options: .strictStartDate)
-            let sortDescriptor = NSSortDescriptor(
-                key: HKSampleSortIdentifierEndDate, ascending: false)
+                withStart: start, end: end, options: .strictStartDate)
 
             return await withCheckedContinuation { continuation in
                 let query = HKSampleQuery(
                     sampleType: .workoutType(), predicate: predicate, limit: HKObjectQueryNoLimit,
-                    sortDescriptors: [sortDescriptor]
-                ) { _, samples, _ in
-
-                    guard let workouts = samples as? [HKWorkout] else {
-                        continuation.resume(returning: [])
-                        return
+                    sortDescriptors: nil
+                ) { _, samples, error in
+                    if let error = error {
+                        self.logger.error("Workout query failed: \(error.localizedDescription)")
                     }
-                    continuation.resume(returning: workouts)
+                    continuation.resume(returning: samples as? [HKWorkout] ?? [])
                 }
                 healthStore.execute(query)
             }
-        #else
-            return []
-        #endif
-    }
+        }
+    #endif
 }

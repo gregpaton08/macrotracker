@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		94BE0E032FF5A10100A10001 /* HealthSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94BE0E042FF5A10100A10001 /* HealthSyncService.swift */; };
+		94BE0E012FF5A10100A10001 /* BurnedEnergy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94BE0E022FF5A10100A10001 /* BurnedEnergy.swift */; };
 		940AE6632F27F0C9006A01D1 /* MacroViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE6622F27F0C9006A01D1 /* MacroViewModel.swift */; };
 		940AE7012FF4A10100A10001 /* AppLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE7002FF4A10100A10001 /* AppLog.swift */; };
 		940AE7032FF4A10200A10002 /* AppLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 940AE7022FF4A10200A10002 /* AppLogView.swift */; };
@@ -68,6 +70,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		94BE0E042FF5A10100A10001 /* HealthSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncService.swift; sourceTree = "<group>"; };
+		94BE0E022FF5A10100A10001 /* BurnedEnergy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurnedEnergy.swift; sourceTree = "<group>"; };
 		940AE6622F27F0C9006A01D1 /* MacroViewModel.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = MacroViewModel.swift; sourceTree = "<group>"; };
 		940AE6682F27F128006A01D1 /* Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Persistence.swift; sourceTree = "<group>"; };
 		9434890A2F56219700183007 /* DescribeMealView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DescribeMealView.swift; sourceTree = "<group>"; };
@@ -177,6 +181,7 @@
 			isa = PBXGroup;
 			children = (
 				946AADE52F35800500E4F2E4 /* API */,
+				94BE0E022FF5A10100A10001 /* BurnedEnergy.swift */,
 				946AADE02F33FA6200E4F2E4 /* CoreData */,
 			);
 			path = Model;
@@ -196,6 +201,7 @@
 				946AADEA2F35806700E4F2E4 /* API */,
 				940AE7002FF4A10100A10001 /* AppLog.swift */,
 				946AADD62F31858700E4F2E4 /* HealthManager.swift */,
+				94BE0E042FF5A10100A10001 /* HealthSyncService.swift */,
 				9444E04B2F2D94D9007F24A8 /* MealCacheManager.swift */,
 				946AADF42F3935AD00E4F2E4 /* DataTransferManager.swift */,
 				946AADFC2F39789300E4F2E4 /* MacroStatsService.swift */,
@@ -513,6 +519,8 @@
 				94F827012F7DEA82004E0877 /* DailyGoalEntity+Extensions.swift in Sources */,
 				946AADFD2F39789300E4F2E4 /* MacroStatsService.swift in Sources */,
 				946AADD72F31858700E4F2E4 /* HealthManager.swift in Sources */,
+				94BE0E032FF5A10100A10001 /* HealthSyncService.swift in Sources */,
+				94BE0E012FF5A10100A10001 /* BurnedEnergy.swift in Sources */,
 				94AFB0C32F26F51100ED36F8 /* MacroTrackerApp.swift in Sources */,
 				9434890B2F56219700183007 /* DescribeMealView.swift in Sources */,
 				9444E0542F2DA17C007F24A8 /* EditLogEntryView.swift in Sources */,
@@ -691,7 +699,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "MacroTracker uses the camera to scan nutrition facts labels.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "The app needs to read your active energy to calculate your net calories.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "MacroTracker reads your active energy, resting energy, and workouts to calculate burned and net calories.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "The app uses this to sync your nutrition data.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -726,7 +734,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "MacroTracker uses the camera to scan nutrition facts labels.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "The app needs to read your active energy to calculate your net calories.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "MacroTracker reads your active energy, resting energy, and workouts to calculate burned and net calories.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "The app uses this to sync your nutrition data.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

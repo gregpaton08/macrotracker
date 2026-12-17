@@ -113,14 +113,12 @@ code2prompt . \
   - useDummyData = false flag left in production code (GeminiClient.swift:19).
   - No cancel/timeout on AI analysis — user is stuck if the network hangs.
   - Deprecated APIs — NavigationView in sheets (use NavigationStack), presentationMode (use dismiss), onChange single-parameter form.
-  - combineSources toggle — tapping "Burned" label secretly changes the calculation mode with no explanation.
   - Meals with 0 macros get cached — failed API calls create useless saved meal entries.
 
   Nice-to-have
 
   - Clean up commented-out code (old Logger calls scattered throughout).
   - Input validation on macro goal ranges (min > max is allowed).
-  - HealthManager.requestAuthorization() called on every DailyDashboard appear — wasteful.
   - RingState.icon property is defined but never used.
 
   ---

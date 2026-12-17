@@ -5,10 +5,12 @@
 //  Created by Gregory Paton on 1/30/26.
 //
 //  App-wide settings screen.
-//  Sections: Saved Meals management, Backup/Restore (JSON import/export),
-//  macro goal ranges (Fat, Carbs, Protein min/max), and API key entry.
+//  Sections: Saved Meals management, burned-calorie mode and workout types,
+//  Backup/Restore (JSON import/export), macro goal ranges (Fat, Carbs,
+//  Protein min/max), and API key entry.
 //
 
+import CoreData
 import SwiftUI
 
 struct SettingsView: View {
@@ -73,22 +75,6 @@ struct SettingsView: View {
     @State private var pMode: String = "grams"
     @State private var pMinGKg: Double = 1.8
     @State private var pMaxGKg: Double = 2.2
-
-    // MARK: - Energy Source
-
-    @AppStorage("energy_source") var energySource: String = "active"
-    @AppStorage("show_workouts_total_energy") var showWorkoutsInTotalMode: Bool = false
-
-    // MARK: - Workout Type Filters
-
-    @AppStorage("workout_filter_run") var filterRun: Bool = true
-    @AppStorage("workout_filter_cycle") var filterCycle: Bool = true
-    @AppStorage("workout_filter_walk") var filterWalk: Bool = true
-    @AppStorage("workout_filter_strength") var filterStrength: Bool = true
-    @AppStorage("workout_filter_hiit") var filterHIIT: Bool = true
-    @AppStorage("workout_filter_yoga") var filterYoga: Bool = true
-    @AppStorage("workout_filter_swim") var filterSwim: Bool = true
-    @AppStorage("workout_filter_other") var filterOther: Bool = true
 
     // MARK: - Import/Export State
 
@@ -208,35 +194,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section(
-                header: Text("Energy Source"),
-                footer: Text(
-                    energySource == "total"
-                        ? "Total Energy includes active + resting (basal) calories."
-                        : "Active Energy shows only calories from movement and exercise.")
-            ) {
-                Picker("Energy Source", selection: $energySource) {
-                    Text("Active Energy").tag("active")
-                    Text("Total Energy").tag("total")
-                }
-                if energySource == "total" {
-                    Toggle("Show Workouts", isOn: $showWorkoutsInTotalMode)
-                }
-            }
-
-            Section(
-                header: Text("Workout Types"),
-                footer: Text("Disabled types are hidden and excluded from burned calories.")
-            ) {
-                Toggle("Run", isOn: $filterRun)
-                Toggle("Cycle", isOn: $filterCycle)
-                Toggle("Walk", isOn: $filterWalk)
-                Toggle("Strength", isOn: $filterStrength)
-                Toggle("HIIT", isOn: $filterHIIT)
-                Toggle("Yoga", isOn: $filterYoga)
-                Toggle("Swim", isOn: $filterSwim)
-                Toggle("Other", isOn: $filterOther)
-            }
+            BurnedCaloriesSettings()
 
             // Goals Sections
             Section(header: Text("Fat Goals")) {
@@ -437,6 +395,98 @@ struct SettingsView: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
+    }
+}
+
+// MARK: - Burned Calories
+
+/// Energy-mode picker (with today's figure for each mode, so the difference
+/// is concrete) and the workout type filters, which only apply in Workouts mode.
+private struct BurnedCaloriesSettings: View {
+    @AppStorage(EnergySource.storageKey) var energySource: EnergySource = .active
+
+    @AppStorage("workout_filter_run") var filterRun: Bool = true
+    @AppStorage("workout_filter_cycle") var filterCycle: Bool = true
+    @AppStorage("workout_filter_walk") var filterWalk: Bool = true
+    @AppStorage("workout_filter_strength") var filterStrength: Bool = true
+    @AppStorage("workout_filter_hiit") var filterHIIT: Bool = true
+    @AppStorage("workout_filter_yoga") var filterYoga: Bool = true
+    @AppStorage("workout_filter_swim") var filterSwim: Bool = true
+    @AppStorage("workout_filter_other") var filterOther: Bool = true
+
+    @FetchRequest var todayEnergy: FetchedResults<DailyEnergyEntity>
+    @FetchRequest var todayWorkouts: FetchedResults<WorkoutEntity>
+
+    init() {
+        let today = Calendar.current.startOfDay(for: Date())
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+        _todayEnergy = FetchRequest(
+            sortDescriptors: [NSSortDescriptor(keyPath: \DailyEnergyEntity.lastSynced, ascending: false)],
+            predicate: NSPredicate(format: "date == %@", today as NSDate))
+        _todayWorkouts = FetchRequest(
+            sortDescriptors: [],
+            predicate: NSPredicate(
+                format: "startDate >= %@ AND startDate < %@", today as NSDate, tomorrow as NSDate))
+    }
+
+    var body: some View {
+        Section(
+            header: Text("Burned Calories"),
+            footer: Text("Net calories = eaten − burned. Figures are for today. Active energy already includes your workouts.")
+        ) {
+            Picker("Burned Calories", selection: $energySource) {
+                ForEach(EnergySource.allCases) { source in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.label)
+                            Text(source.explanation)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Text(todayFigure(for: source))
+                            .font(.system(.subheadline, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                    .tag(source)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+
+        if energySource == .workouts {
+            Section(
+                header: Text("Workout Types"),
+                footer: Text("Only enabled types count toward burned calories.")
+            ) {
+                Toggle("Run", isOn: $filterRun)
+                Toggle("Cycle", isOn: $filterCycle)
+                Toggle("Walk", isOn: $filterWalk)
+                Toggle("Strength", isOn: $filterStrength)
+                Toggle("HIIT", isOn: $filterHIIT)
+                Toggle("Yoga", isOn: $filterYoga)
+                Toggle("Swim", isOn: $filterSwim)
+                Toggle("Other", isOn: $filterOther)
+            }
+        }
+    }
+
+    /// Today's burned kcal under `source`, or "—" when there's no data for it.
+    private func todayFigure(for source: EnergySource) -> String {
+        let energy = todayEnergy.first
+        let hasData: Bool
+        switch source {
+        case .active:   hasData = (energy?.activeKcal ?? 0) > 0
+        case .total:    hasData = (energy?.activeKcal ?? 0) + (energy?.basalKcal ?? 0) > 0
+        case .workouts: hasData = !todayWorkouts.isEmpty
+        }
+        guard hasData else { return "—" }
+
+        let kcal = source.burned(
+            energy: energy, workouts: Array(todayWorkouts), enabled: WorkoutCategory.enabled())
+        return "\(Int(kcal)) kcal"
     }
 }
 
